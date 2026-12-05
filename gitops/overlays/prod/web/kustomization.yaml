@@ -1,0 +1,31 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: apps
+resources:
+  - ../../../base/web
+  - hpa.yaml
+# CI updates newTag (scripts/bump-image.sh); prod only takes tags that ran in staging first.
+images:
+  - name: ghcr.io/stefanprodan/podinfo
+    newTag: 6.17.0
+labels:
+  - pairs:
+      app.kubernetes.io/environment: prod
+patches:
+  - target:
+      kind: VirtualService
+      name: web
+    patch: |-
+      - op: replace
+        path: /spec/hosts/0
+        value: www.example.com
+      - op: replace
+        path: /spec/http/0/corsPolicy/allowOrigins/0/exact
+        value: https://www.example.com
+  # The HPA owns the replica count; a fixed spec.replicas would fight it on every sync.
+  - target:
+      kind: Deployment
+      name: web
+    patch: |-
+      - op: remove
+        path: /spec/replicas

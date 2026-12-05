@@ -1,0 +1,79 @@
+# NATS JetStream for prod. Passwords are never in this file: the container reads them
+# from the nats-auth Secret (synced from Secrets Manager) and NATS expands $VARS at startup.
+config:
+  cluster:
+    enabled: true
+    replicas: 3
+    tls:
+      enabled: true
+      secretName: nats-tls
+  nats:
+    tls:
+      enabled: true
+      secretName: nats-tls
+  jetstream:
+    enabled: true
+    fileStore:
+      pvc:
+        size: 50Gi
+        storageClassName: gp3
+  merge:
+    system_account: SYS
+    accounts:
+      SYS:
+        users:
+          - user: sys
+            password: << $NATS_SYS_PASSWORD >>
+      APP:
+        jetstream: enabled
+        users:
+          # Each client gets only the subjects it needs.
+          - user: publisher
+            password: << $NATS_PUBLISHER_PASSWORD >>
+            permissions:
+              publish:
+                allow: ["events.>", "cmd.>"]
+              subscribe:
+                allow: ["_INBOX.>"]
+          - user: consumer
+            password: << $NATS_CONSUMER_PASSWORD >>
+            permissions:
+              publish:
+                allow: ["$JS.API.CONSUMER.>", "$JS.ACK.>", "_INBOX.>"]
+              subscribe:
+                allow: ["events.>", "cmd.>", "_INBOX.>"]
+          - user: admin
+            password: << $NATS_ADMIN_PASSWORD >>
+container:
+  env:
+    NATS_SYS_PASSWORD:
+      valueFrom:
+        secretKeyRef:
+          name: nats-auth
+          key: sys
+    NATS_PUBLISHER_PASSWORD:
+      valueFrom:
+        secretKeyRef:
+          name: nats-auth
+          key: publisher
+    NATS_CONSUMER_PASSWORD:
+      valueFrom:
+        secretKeyRef:
+          name: nats-auth
+          key: consumer
+    NATS_ADMIN_PASSWORD:
+      valueFrom:
+        secretKeyRef:
+          name: nats-auth
+          key: admin
+podTemplate:
+  topologySpreadConstraints:
+    topology.kubernetes.io/zone:
+      maxSkew: 1
+      whenUnsatisfiable: DoNotSchedule
+promExporter:
+  enabled: true
+  podMonitor:
+    enabled: true
+natsBox:
+  enabled: false

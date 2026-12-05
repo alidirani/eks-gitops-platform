@@ -1,0 +1,29 @@
+apiVersion: networking.istio.io/v1
+kind: VirtualService
+metadata:
+  name: web
+  labels:
+    app.kubernetes.io/name: web
+spec:
+  gateways:
+    - istio-system/public
+  hosts:
+    - www.example.com
+  http:
+    - route:
+        - destination:
+            host: web
+            port:
+              number: 80
+      corsPolicy:
+        allowOrigins:
+          - exact: https://www.example.com
+        allowMethods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]
+        allowHeaders: ["authorization", "content-type", "x-requested-with"]
+        maxAge: 24h
+        allowCredentials: true
+      timeout: 600s
+      retries:
+        attempts: 3
+        perTryTimeout: 5s
+        retryOn: connect-failure,refused-stream,reset,503

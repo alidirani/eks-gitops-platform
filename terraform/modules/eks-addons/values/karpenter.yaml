@@ -1,0 +1,14 @@
+settings:
+  clusterName: ${cluster_name}
+  interruptionQueue: ${interruption_queue}
+replicas: ${replicas}
+# Karpenter must not run on nodes it manages: keep it on the system node group.
+nodeSelector:
+  node-role: system
+controller:
+  resources:
+    requests:
+      cpu: 250m
+      memory: 512Mi
+    limits:
+      memory: 512Mi

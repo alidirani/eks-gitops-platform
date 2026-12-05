@@ -1,0 +1,13 @@
+# maxUnavailable, not minAvailable: with one replica in staging, minAvailable: 1
+# would block every node drain.
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: api
+  labels:
+    app.kubernetes.io/name: api
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: api

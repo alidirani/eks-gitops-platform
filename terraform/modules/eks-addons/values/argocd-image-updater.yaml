@@ -1,0 +1,17 @@
+serviceAccount:
+  name: argocd-image-updater
+authScripts:
+  enabled: true
+  scripts:
+    ecr.sh: |
+      #!/bin/sh
+      aws ecr --region ${region} get-authorization-token --output text \
+        --query 'authorizationData[].authorizationToken' | base64 -d
+config:
+  registries:
+    - name: ecr
+      api_url: https://${registry}
+      prefix: ${registry}
+      ping: yes
+      credentials: ext:/scripts/ecr.sh
+      credsexpire: 10h

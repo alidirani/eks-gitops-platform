@@ -1,0 +1,64 @@
+# Creates the JetStream streams after every sync. Idempotent: existing streams are left alone.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: nats-streams
+  annotations:
+    argocd.argoproj.io/hook: PostSync
+    argocd.argoproj.io/hook-delete-policy: BeforeHookCreation
+spec:
+  backoffLimit: 4
+  ttlSecondsAfterFinished: 3600
+  template:
+    spec:
+      restartPolicy: OnFailure
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: streams
+          image: natsio/nats-box:0.20.2
+          env:
+            - name: NATS_URL
+              value: nats://nats.nats.svc.cluster.local:4222
+            - name: NATS_USER
+              value: admin
+            - name: NATS_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: nats-auth
+                  key: admin
+            - name: REPLICAS
+              value: "1"
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              set -eu
+              stream() {
+                name=$1 subjects=$2 max_age=$3 max_bytes=$4
+                if nats stream info "$name" >/dev/null 2>&1; then
+                  echo "stream $name exists"
+                else
+                  nats stream add "$name" --subjects="$subjects" --storage=file \
+                    --retention=limits --discard=old --max-age="$max_age" \
+                    --max-bytes="$max_bytes" --replicas="$REPLICAS" --defaults
+                fi
+              }
+              # Commands: short-lived (kill switches, lifecycle commands).
+              stream COMMANDS 'cmd.>' 7d 1GB
+              # Events: replayable history for consumers.
+              stream EVENTS 'events.>' 30d 20GB
+              nats stream ls
+          resources:
+            requests:
+              cpu: 10m
+              memory: 32Mi
+            limits:
+              memory: 64Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]

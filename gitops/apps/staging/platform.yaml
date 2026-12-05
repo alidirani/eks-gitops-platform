@@ -1,0 +1,72 @@
+# Shared components: NATS JetStream, Grafana dashboards and VPA recommendations.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: staging-nats
+  namespace: argocd
+spec:
+  project: default
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: nats
+  sources:
+    - repoURL: https://nats-io.github.io/k8s/helm/charts/
+      chart: nats
+      targetRevision: 2.15.3
+      helm:
+        releaseName: nats
+        valueFiles:
+          - $values/gitops/platform/nats/values-staging.yaml
+    - repoURL: https://github.com/acme/eks-gitops-platform.git
+      targetRevision: main
+      ref: values
+    - repoURL: https://github.com/acme/eks-gitops-platform.git
+      targetRevision: main
+      path: gitops/platform/nats/manifests/staging
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+      - CreateNamespace=true
+      - ServerSideApply=true
+---
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: staging-observability
+  namespace: argocd
+spec:
+  project: default
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: monitoring
+  source:
+    repoURL: https://github.com/acme/eks-gitops-platform.git
+    targetRevision: main
+    path: gitops/platform/observability
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+---
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: staging-vpa
+  namespace: argocd
+spec:
+  project: default
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: apps
+  source:
+    repoURL: https://github.com/acme/eks-gitops-platform.git
+    targetRevision: main
+    path: gitops/platform/vpa
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+      - CreateNamespace=true

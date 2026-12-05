@@ -1,0 +1,47 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: nats
+resources:
+  - ../base
+  - tls.yaml
+patches:
+  - target:
+      kind: ExternalSecret
+      name: nats-auth
+    patch: |-
+      - op: replace
+        path: /spec/dataFrom/0/extract/key
+        value: acme-prod/nats
+  # Three copies of every message, one per node.
+  - target:
+      kind: Job
+      name: nats-streams
+    patch: |-
+      - op: replace
+        path: /spec/template/spec/containers/0/env/3/value
+        value: "3"
+  # Clients use TLS in prod: trust the private CA.
+  - target:
+      kind: Job
+      name: nats-streams
+    patch: |-
+      - op: add
+        path: /spec/template/spec/containers/0/env/-
+        value:
+          name: NATS_CA
+          value: /etc/nats-ca/ca.crt
+      - op: add
+        path: /spec/template/spec/containers/0/volumeMounts
+        value:
+          - name: nats-ca
+            mountPath: /etc/nats-ca
+            readOnly: true
+      - op: add
+        path: /spec/template/spec/volumes
+        value:
+          - name: nats-ca
+            secret:
+              secretName: nats-tls
+              items:
+                - key: ca.crt
+                  path: ca.crt

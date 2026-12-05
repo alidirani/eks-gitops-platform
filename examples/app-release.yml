@@ -1,0 +1,140 @@
+# Example workflow for an APPLICATION repository (copy it to .github/workflows/ there).
+# It is not run in this repository.
+#
+# On every merge to main: find the services that changed, build multi-arch images,
+# scan them, push them to ECR, then bump their tags in the GitOps repository's staging
+# overlays. Argo CD sees the commit and deploys. Prod is promoted by a pull request
+# that the GitOps repo's CI checks (prod may only use tags that ran in staging).
+#
+# Expects, in services/<name>/Dockerfile, one folder per service, and these settings:
+#   vars.AWS_REGION, vars.ECR_REGISTRY, vars.AWS_ROLE_ARN (OIDC role that may push to ECR)
+#   vars.GITOPS_REPOSITORY (owner/name), vars.GITOPS_APP_ID, secrets.GITOPS_APP_PRIVATE_KEY
+#   (a GitHub App installed on the GitOps repo with contents: write).
+
+name: release
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: release-main
+  cancel-in-progress: false
+
+jobs:
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      services: ${{ steps.services.outputs.services }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Services changed by this push
+        id: services
+        env:
+          BEFORE: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+          services="$(git diff --name-only "$BEFORE" "$GITHUB_SHA" \
+            | awk -F/ '$1 == "services" && NF > 2 { print $2 }' | sort -u \
+            | jq -Rnc '[inputs | select(length > 0)]')"
+          echo "services=$services" >> "$GITHUB_OUTPUT"
+          echo "Changed services: $services"
+
+  build:
+    needs: changes
+    if: needs.changes.outputs.services != '[]'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        service: ${{ fromJson(needs.changes.outputs.services) }}
+    env:
+      IMAGE: ${{ vars.ECR_REGISTRY }}/${{ matrix.service }}
+      TAG: sha-${{ github.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Build for the scan (amd64, loaded locally)
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: services/${{ matrix.service }}
+          platforms: linux/amd64
+          load: true
+          tags: ${{ env.IMAGE }}:${{ env.TAG }}
+
+      - name: Scan before anything is pushed
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: ${{ env.IMAGE }}:${{ env.TAG }}
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          exit-code: "1"
+
+      - uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+
+      - uses: aws-actions/amazon-ecr-login@7290e214a610b32bc0eef81748948b6d466a8783 # v2.2.0
+
+      - name: Build and push both architectures (Karpenter may pick Graviton or x86)
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: services/${{ matrix.service }}
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ env.IMAGE }}:${{ env.TAG }}
+
+  deploy-staging:
+    needs: [changes, build]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Token for the GitOps repository
+        id: token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ vars.GITOPS_APP_ID }}
+          private-key: ${{ secrets.GITOPS_APP_PRIVATE_KEY }}
+          repositories: ${{ vars.GITOPS_REPOSITORY }}
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ vars.GITOPS_REPOSITORY }}
+          token: ${{ steps.token.outputs.token }}
+
+      - name: Bump staging overlays and push
+        env:
+          SERVICES: ${{ needs.changes.outputs.services }}
+          TAG: sha-${{ github.sha }}
+        run: |
+          set -euo pipefail
+          git config user.name "release-bot"
+          git config user.email "release-bot@users.noreply.github.com"
+          for service in $(jq -r '.[]' <<<"$SERVICES"); do
+            scripts/bump-image.sh staging "$service" "$TAG"
+          done
+          git commit -am "staging: deploy $TAG ($(jq -r 'join(", ")' <<<"$SERVICES"))"
+          # Another release may have landed meanwhile: rebase and retry a few times.
+          for attempt in 1 2 3; do
+            if git pull --rebase && git push; then exit 0; fi
+            echo "push attempt $attempt failed, retrying"
+            sleep $((attempt * 5))
+          done
+          exit 1
+
+      # Argo CD is reachable only on the VPN. To wait for the rollout here, run this job on
+      # a self-hosted runner inside the VPC and add:
+      #   argocd app wait "staging-$service" --health --sync --timeout 600

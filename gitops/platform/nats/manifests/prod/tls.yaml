@@ -1,0 +1,55 @@
+# A private CA for NATS: clients and the cluster routes use TLS in prod.
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  name: selfsigned
+spec:
+  selfSigned: {}
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: nats-ca
+spec:
+  isCA: true
+  commonName: nats-ca
+  secretName: nats-ca
+  duration: 87600h
+  privateKey:
+    algorithm: ECDSA
+    size: 256
+  issuerRef:
+    name: selfsigned
+    kind: Issuer
+---
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  name: nats-ca
+spec:
+  ca:
+    secretName: nats-ca
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: nats-tls
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
+spec:
+  secretName: nats-tls
+  duration: 2160h
+  renewBefore: 360h
+  dnsNames:
+    - nats
+    - nats.nats.svc
+    - nats.nats.svc.cluster.local
+    - "*.nats-headless"
+    - "*.nats-headless.nats.svc.cluster.local"
+  privateKey:
+    algorithm: ECDSA
+    size: 256
+  usages: ["server auth", "client auth"]
+  issuerRef:
+    name: nats-ca
+    kind: Issuer

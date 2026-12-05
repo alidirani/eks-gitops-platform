@@ -1,0 +1,42 @@
+# One Argo CD Application per folder in gitops/overlays/staging: adding a service is adding a folder.
+apiVersion: argoproj.io/v1alpha1
+kind: ApplicationSet
+metadata:
+  name: staging-services
+  namespace: argocd
+spec:
+  goTemplate: true
+  goTemplateOptions: ["missingkey=error"]
+  generators:
+    - git:
+        repoURL: https://github.com/acme/eks-gitops-platform.git
+        revision: main
+        directories:
+          - path: gitops/overlays/staging/*
+  template:
+    metadata:
+      name: "staging-{{ .path.basename }}"
+      labels:
+        environment: staging
+    spec:
+      project: default
+      source:
+        repoURL: https://github.com/acme/eks-gitops-platform.git
+        targetRevision: main
+        path: "{{ .path.path }}"
+      destination:
+        server: https://kubernetes.default.svc
+        namespace: apps
+      syncPolicy:
+        automated:
+          prune: true
+          selfHeal: true
+        syncOptions:
+          - CreateNamespace=true
+          - ApplyOutOfSyncOnly=true
+        retry:
+          limit: 3
+          backoff:
+            duration: 30s
+            factor: 2
+            maxDuration: 5m
